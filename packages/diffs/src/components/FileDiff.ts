@@ -1000,12 +1000,20 @@ export class FileDiff<
       );
     }
 
-    // use the file name as the cache key if it is not set
+    // Derive a content-stable cache key when the host does not supply one.
+    // The file name alone is unsafe: a single FileDiff instance is driven with
+    // a succession of different diffs for the same file (streaming updates,
+    // virtualized lists), so a name-only key lets a stale worker highlight
+    // result be reused for a newer, differently-sized diff -- after which the
+    // renderer indexes past the end of the highlighted line arrays and throws.
+    // Folding the line contents into the key keeps legitimate cache hits while
+    // giving each distinct diff its own entry.
     if (fileDiff != null && fileDiff.cacheKey === undefined) {
-      fileDiff.cacheKey =
+      const name =
         fileDiff.prevName != null
           ? fileDiff.prevName + ':' + fileDiff.name
           : fileDiff.name;
+      fileDiff.cacheKey = name + '#' + hashDiffContent(fileDiff);
     }
 
     // postpone background tokenizing to next frame for avoiding UI freeze
@@ -3285,4 +3293,26 @@ function getElementChildren(
     return undefined;
   }
   return node.children ?? [];
+}
+
+// FNV-1a hash of a diff's line contents and counts, used to build a
+// content-stable fallback cache key. Two diffs of the same file that differ in
+// any line -- or in the number of lines -- must hash differently so their
+// worker highlight results never collide.
+function hashDiffContent(fileDiff: FileDiffMetadata): string {
+  const { additionLines, deletionLines } = fileDiff;
+  const source =
+    additionLines.length +
+    '\u0000' +
+    deletionLines.length +
+    '\u0000' +
+    additionLines.join('\n') +
+    '\u0001' +
+    deletionLines.join('\n');
+  let hash = 2166136261;
+  for (let i = 0; i < source.length; i++) {
+    hash ^= source.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
